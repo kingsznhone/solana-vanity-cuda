@@ -4,10 +4,13 @@ on:
   push:
     branches:
       - main
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -29,10 +32,6 @@ jobs:
         with:
           cuda: 12.9.1
           method: network
-
-      - name: Install OpenSSL
-        shell: pwsh
-        run: choco install openssl --no-progress -y
 
       - name: Build universal Windows release binary
         shell: pwsh
@@ -62,3 +61,10 @@ jobs:
           path: artifacts/solana-vanity-cuda-windows-x86_64.exe
           if-no-files-found: error
           retention-days: 14
+
+      - name: Attach Windows binary to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: artifacts/solana-vanity-cuda-windows-x86_64.exe

@@ -4,10 +4,13 @@ on:
   push:
     branches:
       - main
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -26,9 +29,7 @@ jobs:
           apt-get install --no-install-recommends -y \
             build-essential \
             cmake \
-            git \
-            pkg-config \
-            libssl-dev
+            git
 
       - name: Build universal Linux release binary
         env:
@@ -52,3 +53,10 @@ jobs:
           path: artifacts/solana-vanity-cuda-linux-x86_64
           if-no-files-found: error
           retention-days: 14
+
+      - name: Attach Linux binary to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: artifacts/solana-vanity-cuda-linux-x86_64

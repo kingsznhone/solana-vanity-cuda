@@ -10,7 +10,6 @@ UNIVERSAL_CUDA_ARCHITECTURES="${UNIVERSAL_CUDA_ARCHITECTURES:-50;52;53;60;61;62;
 VANITY_MAX_REGISTER_COUNT="${VANITY_MAX_REGISTER_COUNT:-128}"
 VANITY_THREADS_PER_BLOCK="${VANITY_THREADS_PER_BLOCK:-512}"
 VANITY_ATTEMPTS_PER_EXECUTION="${VANITY_ATTEMPTS_PER_EXECUTION:-10000}"
-VANITY_FIXED16_TABLE_PATH="${VANITY_FIXED16_TABLE_PATH:-${PROJECT_DIR}/precomputed/fixed16-v1.bin}"
 
 CUDA_COMPILER=""
 CUDA_TOOLKIT_VERSION=""
@@ -125,7 +124,7 @@ check_build_environment() {
 	printf 'Checking build environment...\n'
 
 	if [[ "${OSTYPE:-}" != linux* ]]; then
-		error "This launcher build path requires Linux. Use the Windows build instructions on Windows."
+		error "This launcher build path requires Linux. Use CMake on Windows."
 	fi
 
 	if [[ -r /etc/os-release ]]; then
@@ -157,19 +156,9 @@ check_build_environment() {
 		error "Missing command 'cmake'. Install with: sudo apt install cmake"
 	fi
 
-	require_command gcc "sudo apt install build-essential"
 	require_command g++ "sudo apt install build-essential"
 	require_command make "sudo apt install build-essential"
-	require_command pkg-config "sudo apt install pkg-config"
 	resolve_cuda_compiler
-
-	if command -v pkg-config >/dev/null 2>&1; then
-		if pkg-config --exists openssl; then
-			ok "OpenSSL development files: $(pkg-config --modversion openssl)"
-		else
-			error "OpenSSL development files were not found. Install with: sudo apt install libssl-dev"
-		fi
-	fi
 }
 
 validate_build_environment() {
@@ -193,7 +182,7 @@ validate_build_environment() {
 Build preflight failed. On Ubuntu 22.04/24.04, the usual build dependencies are:
 
   sudo apt update
-  sudo apt install --no-install-recommends build-essential cmake pkg-config libssl-dev
+  sudo apt install --no-install-recommends build-essential cmake
 
 CUDA Toolkit and the NVIDIA Driver must be installed separately. Re-run './run doctor'
 after fixing the reported items, or set CUDA_ARCHITECTURES explicitly for a GPU-less
@@ -216,26 +205,23 @@ run_build_preflight() {
 
 usage() {
 	cat <<EOF
-Usage: ./run [build|doctor|start|precompute16|verify-precompute16|clean] [search options]
+Usage: ./run [build|doctor|start|clean] [search options]
 
 Commands:
-	build  Configure and build the project
-	doctor Check the Linux build environment without compiling
-	start  Generate the fixed16 table in memory, then run the vanity key finder
-	precompute16  Generate and verify the fixed-position 16-bit table
-	verify-precompute16  Verify an existing fixed-position 16-bit table
-  clean  Remove compiled objects from the build directory
+  build   Configure and build the project
+  doctor  Check the Linux build environment without compiling
+  start   Run the vanity address searcher
+  clean   Remove compiled objects from the build directory
 
 Environment:
-  BUILD_DIR   Build directory (default: ./build)
-  BUILD_TYPE  CMake build type (default: Release)
-  BUILD_JOBS  Number of parallel build jobs (default: detected CPU count)
-	CUDA_ARCHITECTURES  CUDA architectures (default: native)
-	UNIVERSAL_CUDA_ARCHITECTURES  Standard SM targets used by CUDA_ARCHITECTURES=universal
-	VANITY_MAX_REGISTER_COUNT  auto or 128 (default: 128)
-	VANITY_THREADS_PER_BLOCK   256 or 512 (default: 512)
-	VANITY_ATTEMPTS_PER_EXECUTION  Candidates per thread and launch (default: 10000)
-	VANITY_FIXED16_TABLE_PATH  Fixed16 artifact path (default: ./precomputed/fixed16-v1.bin)
+  BUILD_DIR                      Build directory (default: ./build)
+  BUILD_TYPE                     CMake build type (default: Release)
+  BUILD_JOBS                     Number of parallel build jobs (default: detected CPU count)
+  CUDA_ARCHITECTURES             CUDA architectures, native, or universal (default: native)
+  UNIVERSAL_CUDA_ARCHITECTURES   Standard SM targets used by CUDA_ARCHITECTURES=universal
+  VANITY_MAX_REGISTER_COUNT      auto, 64, 80, 96, 112, or 128 (default: 128)
+  VANITY_THREADS_PER_BLOCK       128, 256, or 512 (default: 512)
+  VANITY_ATTEMPTS_PER_EXECUTION  Candidates per thread and launch (default: 10000)
 EOF
 }
 
@@ -246,8 +232,8 @@ build() {
 		-DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
 		-DCMAKE_CUDA_COMPILER="${CUDA_COMPILER}" \
 		-DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" \
-				-DVANITY_MAX_REGISTER_COUNT="${VANITY_MAX_REGISTER_COUNT}" \
-				-DVANITY_THREADS_PER_BLOCK="${VANITY_THREADS_PER_BLOCK}" \
+		-DVANITY_MAX_REGISTER_COUNT="${VANITY_MAX_REGISTER_COUNT}" \
+		-DVANITY_THREADS_PER_BLOCK="${VANITY_THREADS_PER_BLOCK}" \
 		-DVANITY_ATTEMPTS_PER_EXECUTION="${VANITY_ATTEMPTS_PER_EXECUTION}"
 	cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}"
 }
@@ -257,19 +243,8 @@ doctor() {
 }
 
 start() {
-	VANITY_FIXED16_TABLE_PATH="${VANITY_FIXED16_TABLE_PATH}" \
 	LD_LIBRARY_PATH="${BUILD_DIR}/release${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
 		"${BUILD_DIR}/release/solana-vanity-cuda" "$@"
-}
-
-precompute16() {
-	mkdir -p "$(dirname "${VANITY_FIXED16_TABLE_PATH}")"
-	"${BUILD_DIR}/release/fixed16_table_tool" generate "${VANITY_FIXED16_TABLE_PATH}"
-	"${BUILD_DIR}/release/fixed16_table_tool" verify "${VANITY_FIXED16_TABLE_PATH}"
-}
-
-verify_precompute16() {
-	"${BUILD_DIR}/release/fixed16_table_tool" verify "${VANITY_FIXED16_TABLE_PATH}"
 }
 
 clean() {
@@ -286,12 +261,6 @@ case "${1:-help}" in
 	start)
 		shift
 		start "$@"
-		;;
-	precompute16)
-		precompute16
-		;;
-	verify-precompute16)
-		verify_precompute16
 		;;
 	clean)
 		clean

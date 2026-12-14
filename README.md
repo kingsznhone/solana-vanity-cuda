@@ -2,280 +2,163 @@
 
 [中文文档](README.zh-CN.md) | **English**
 
-GPU-accelerated Solana vanity address search with an aggressively optimized CUDA
-Ed25519 pipeline. This project is designed to brute-force Solana public keys
-until their Base58 representation matches one or more fixed prefixes.
+High-throughput CUDA vanity address generator for Solana. Brute-forces standard
+Solana Ed25519 keypairs (`32-byte seed -> SHA-512 -> pubkey`) until the Base58
+address matches one or more fixed prefixes. Output keys are standard 64-byte
+`[seed || pubkey]` secrets directly importable into Phantom, Solflare, and
+`solana-keygen`.
 
-The implementation pushes the search path hard: it uses skip-zero techniques,
-a fixed-position 16-bit precomputation table, GPU-side prefix range matching,
-and low-level CUDA tuning controls for register usage, block size, and work per
-kernel launch. Instead of comparing strings character by character, the target
-prefix is converted into a leading numeric range, allowing the GPU to perform a
-compact range check during the search.
+**Prefix-only by design.** Suffix searches are not supported.
 
-This optimization strategy is intentionally specialized. **Suffix searches are
-not supported.** Only fixed leading Base58 prefixes are supported.
+> ⚠️ **Security warning:** The searcher increments seeds from a launch-time
+> random salt and uses non-constant-time GPU optimizations instead of calling a
+> CSPRNG per candidate. Generated keys are valid RFC 8032 Ed25519 Solana
+> keypairs, but treat them as experimental and verify them independently before
+> use. **Use at your own risk.**
 
-> ⚠️ **Security warning:** The search algorithm does not use the standard
-> Ed25519 key-generation specification. Treat generated keypairs as
-> experimental and verify them independently before use. **Use at your own
-> risk.**
+---
 
-### Reported performance
+## Quick Start (Prebuilt Binaries)
 
-The searcher has been tested on an NVIDIA RTX 3070 Ti and RTX 5090:
+No CUDA Toolkit, CMake, or extra libraries are needed to run the prebuilt
+universal binaries — only a CUDA-capable NVIDIA GPU and a recent NVIDIA driver.
 
-- RTX 3070 Ti: approximately **30 MH/s**
-- RTX 5090: approximately **220 MH/s**
+Download the latest Linux or Windows binary from the
+[Releases page](https://github.com/kingsznhone/solana-vanity-cuda/releases).
 
-In these tests, the throughput was **200%+ of other GPU vanity searchers**.
-Actual performance depends on the CUDA toolkit, driver, clock settings,
-thermal limits, selected build parameters, and the number of visible GPUs.
-
-Additional tuning tests across multiple GPU platforms found that the
-`r128*b512` configuration consistently delivered the best overall performance:
-
-- `r128`: `VANITY_MAX_REGISTER_COUNT=128`
-- `b512`: `VANITY_THREADS_PER_BLOCK=512`
-
-This is also the default build configuration. It is a practical baseline for
-benchmarking, although individual cards may still benefit from local tuning.
-
-## Environment Requirements
-
-- Linux with a working NVIDIA driver
-- NVIDIA GPU with CUDA support
-- CUDA Toolkit, including `nvcc`
-- CMake 3.22 or newer
-- A C17/C++17-capable host compiler
-- `pkg-config`
-- OpenSSL development files (`libssl-dev` on Debian/Ubuntu)
-- `nvidia-smi` available in `PATH`
-
-The launcher automatically uses the native CUDA architecture with CMake 3.24+
-and newer. With older CMake versions it queries the first visible GPU through
-`nvidia-smi`. You can override this behavior with `CUDA_ARCHITECTURES`.
-
-## Use a Release Binary
-
-Prebuilt Linux and Windows binaries are available from the [0.1.0 Release page](https://github.com/kingsznhone/solana-vanity-cuda/releases/tag/0.1.0).
-Download the binary for your platform and run it directly. The Linux binary
-must be marked executable after downloading:
-
-```bash
-chmod +x solana-vanity-cuda-linux-x86_64
-./solana-vanity-cuda-linux-x86_64 --help
-./solana-vanity-cuda-linux-x86_64 --prefix SoL --stop-after 1
-```
-
-On Windows PowerShell, run the `.exe` directly:
+**Windows (PowerShell):**
 
 ```powershell
-.\solana-vanity-cuda-windows-x86_64.exe --help
 .\solana-vanity-cuda-windows-x86_64.exe --prefix SoL --stop-after 1
 ```
 
-You can provide more than one `--prefix`, or use `--max-iterations COUNT` to
-bound a search. Release binaries do not require `nvcc`, CMake, or OpenSSL
-development packages, but runtime use still requires a compatible NVIDIA
-driver and CUDA-capable GPU. Keep generated keypairs and result files secure.
-
-## Build
-
-The repository includes a build launcher that detects CUDA and keeps the build
-configuration in one place:
+**Linux:**
 
 ```bash
-bash ./run build
+chmod +x solana-vanity-cuda-linux-x86_64
+./solana-vanity-cuda-linux-x86_64 --prefix SoL --stop-after 1
 ```
 
-Before configuring CMake, the launcher checks the Linux distribution, CMake,
-GCC/G++, Make, `nvcc`, `pkg-config`, OpenSSL development files, and the GPU
-environment used for native architecture detection. Run the checks without
-compiling with:
+On startup, the tool spends `< 1s` auto-benchmarking candidate table widths on
+each GPU to pick the fastest setting automatically. Press `Ctrl+C` at any time
+to stop cleanly.
 
-```bash
-bash ./run doctor
-```
+## Usage & Options
 
-On Ubuntu 22.04/24.04, the usual host dependencies are:
+### Command-Line Arguments
 
-```bash
-sudo apt update
-sudo apt install --no-install-recommends build-essential cmake pkg-config libssl-dev
-```
+| Option | Values | Default | Description |
+| --- | --- | --- | --- |
+| `--prefix PREFIX` | Base58 string (1–44 chars) | `src/config.h` (`"AAAA"`) | Leading Base58 prefix to match. Repeatable, up to 16 prefixes. |
+| `--stop-after COUNT` | Positive integer | `1` | Exit after finding `COUNT` matching keys. |
+| `--max-iterations COUNT` | Positive integer | `100000` | Maximum search iterations before exiting. |
+| `--window-bits W` | `11`–`18`, `20`, `21`, `23` | Auto-tuned | Fix the signed table window width and skip startup auto-tuning (overrides `VANITY_WINDOW_BITS`). |
+| `--no-auto-tune` | Flag | Off | Skip startup benchmark and pick a window via L2/VRAM heuristic. |
+| `--version`, `-V` | Flag | — | Print version and exit. |
+| `--help`, `-h` | Flag | — | Print usage and exit. |
 
-The NVIDIA Driver and CUDA Toolkit are installed separately. A build without a
-visible GPU is supported when `CUDA_ARCHITECTURES` is set explicitly, for
-example `CUDA_ARCHITECTURES=86 bash ./run build`.
-
-The Linux and Windows release workflows pin CUDA Toolkit 12.9.1 and build one
-universal binary per platform. `CUDA_ARCHITECTURES=universal` expands to the
-standard CUDA 12.9 targets from `sm_50` through `sm_121`. CUDA 12.9.x is used
-because the release must retain Maxwell support; CUDA 13.x is not a valid
-toolkit for this universal profile.
-
-The main executable is written to:
-
-```text
-build/release/solana-vanity-cuda
-```
-
-### Versioning
-
-The application version is defined in `CMakeLists.txt` and defaults to
-`0.1.0`. Check the version of a built executable with:
-
-```bash
-build/release/solana-vanity-cuda --version
-```
-
-To override the version for a build, pass `VANITY_VERSION` to CMake:
-
-```bash
-cmake -S . -B build-version \
-	-DCMAKE_BUILD_TYPE=Release \
-	-DVANITY_VERSION=0.2.0
-```
-
-Use Semantic Versioning for releases. Keep a release tag such as `v0.2.0`
-consistent with the executable version `0.2.0`. The GitHub Actions workflows
-remain manually triggered; release publishing is performed separately.
-
-Windows release builds use static OpenSSL and MSVC runtime libraries, and CUDA
-runtime libraries are linked statically where supported. The NVIDIA driver is
-still required at runtime because `nvcuda.dll` is supplied by the installed
-GPU driver and cannot be bundled into the executable.
-
-To select a specific CUDA compiler, architecture, build directory, or build
-parallelism:
-
-```bash
-CUDACXX=/usr/local/cuda/bin/nvcc \
-CUDA_ARCHITECTURES=89 \
-BUILD_DIR=build \
-BUILD_JOBS=16 \
-bash ./run build
-```
-
-## Important Build Parameters
-
-These environment variables are passed through to CMake:
+### Runtime Environment Variables
 
 | Variable | Values | Default | Description |
 | --- | --- | --- | --- |
-| `CUDA_ARCHITECTURES` | CUDA architecture, `native`, or `universal` | `native` | Target GPU architecture, for example `89` for an RTX 3070 Ti, `120` for an RTX 5090, or `universal` for one binary containing all standard targets supported by the pinned CUDA Toolkit. |
-| `VANITY_MAX_REGISTER_COUNT` | `auto` or `128` | `128` | CUDA register limit. `auto` enables launch bounds; `128` applies `--maxrregcount=128`. |
-| `VANITY_THREADS_PER_BLOCK` | `256` or `512` | `512` | CUDA threads per block. |
-| `VANITY_ATTEMPTS_PER_EXECUTION` | Positive integer | `10000` | Candidate keys processed by each thread per kernel launch. |
-| `BUILD_TYPE` | CMake build type | `Release` | Build configuration used by the launcher. |
-| `BUILD_DIR` | Directory path | `./build` | CMake build directory. |
-| `BUILD_JOBS` | Positive integer | Detected CPU count | Number of parallel build jobs. |
+| `VANITY_WINDOW_BITS` | `11`–`18`, `20`, `21`, `23` | Unset (auto-tune) | Same as `--window-bits` (lower precedence than CLI flag). |
+| `VANITY_BATCH_SIZE` | `1`–`256` | `128` | Montgomery batch inversion size per thread (auto-reduced if VRAM is tight). |
+| `VANITY_RESULT_DIR` | Directory path | `./result` | Output directory for matched keypair CSV files. |
+| `CUDA_VISIBLE_DEVICES` | GPU index list (e.g. `0`, `0,1`) | All visible GPUs (up to 8) | Restrict execution to specific GPUs. |
 
-For example, to try the recommended `r128*b512` configuration explicitly:
+### Examples
 
 ```bash
-VANITY_MAX_REGISTER_COUNT=128 \
-VANITY_THREADS_PER_BLOCK=512 \
-bash ./run build
+# Search multiple prefixes and stop after 5 matches
+./solana-vanity-cuda-linux-x86_64 --prefix SoL --prefix Pump --prefix 11A --stop-after 5
+
+# Lock a known-optimal window width (skipping startup auto-tune)
+./solana-vanity-cuda-linux-x86_64 --prefix SoL --window-bits 21 --stop-after 1
+
+# Write output CSV to a custom directory
+VANITY_RESULT_DIR=/secure/path ./solana-vanity-cuda-linux-x86_64 --prefix SoL
 ```
 
-To compare it with a lower-register configuration:
+## Output Files
 
-```bash
-VANITY_MAX_REGISTER_COUNT=auto \
-VANITY_THREADS_PER_BLOCK=256 \
-bash ./run build
-```
-
-The best settings are GPU-dependent. Benchmark a few configurations on the
-target card instead of assuming that the defaults are optimal everywhere.
-
-## Running a Search
-
-Start the search with the default prefix configured in `src/config.h`:
-
-```bash
-bash ./run start
-```
-
-Search one or more custom Base58 prefixes:
-
-```bash
-bash ./run start --prefix SoL --prefix CUDA
-```
-
-Available command-line options:
-
-| Option | Default | Description |
-| --- | --- | --- |
-| `--prefix PREFIX` | `src/config.h` | Search for a fixed leading Base58 prefix. May be specified multiple times, up to 16 prefixes. |
-| `--stop-after COUNT` | `1` | Stop after the requested number of matching keys have been found. |
-| `--max-iterations COUNT` | `100000` | Stop after the requested number of search iterations. |
-| `--version`, `-V` | N/A | Print the executable version. |
-| `--help`, `-h` | N/A | Print command-line usage. |
-
-Each prefix must be non-empty, contain only valid Base58 characters, and be no
-longer than 44 characters. Supplying at least one `--prefix` replaces the
-prefix list from `src/config.h` for that run.
-
-Examples:
-
-```bash
-# Find one matching key, then exit.
-bash ./run start --prefix SoL --stop-after 1
-
-# Search two prefixes for at most 500 iterations.
-bash ./run start --prefix GPU --prefix CUDA --max-iterations 500
-```
-
-Press `Ctrl+C` to stop the search cleanly and release GPU resources.
-
-## Results
-
-Every run creates a timestamped CSV file in the `result/` directory relative
-to the current working directory:
+Each run creates a timestamped CSV file (printed as `RESULT_FILE,path=...` on startup):
 
 ```text
 result/YYYY-MM-DDTHH-MM-SS.mmmZ.csv
 ```
 
-The output path is printed as `RESULT_FILE,path=...` when the search starts.
-Set `VANITY_RESULT_DIR` to write results somewhere else:
-
-```bash
-VANITY_RESULT_DIR=/secure/path/vanity-results bash ./run start --prefix SoL
-```
-
-The CSV contains:
+Columns (Base58-encoded):
 
 ```text
 time,pubkey,privkey
 ```
 
-The `pubkey` and `privkey` fields are Base58-encoded. Treat the private key as
-highly sensitive: result files are created with restrictive permissions, but
-you are responsible for protecting the directory and backing up keys securely.
+> Keep output files and directories protected — `privkey` is the full 64-byte Solana secret key.
 
-## Fixed16 Table Utilities
+## Performance
 
-The fixed-position 16-bit table can be generated and verified independently:
+Measured on an **NVIDIA GeForce RTX 3070 Ti Laptop GPU (`sm_86`)** with default `r128*b512`:
+
+| Version | Sustained Speed | Startup Init | Improvement |
+| --- | --- | --- | --- |
+| v0.1.0 | ~21.6 MH/s | ~852 ms | 1.0x |
+| **v1.0.0** | **~130 MH/s** (probe peak ~141 MH/s) | **~60–95 ms** (+ ~0.7s auto-tune) | **~6.0x** |
+
+Actual throughput varies with GPU model, driver, clock/thermal limits, and visible GPU count.
+
+---
+
+## For Developers
+
+### Engine Architecture (v1.0.0)
+
+- **8×32-bit PTX field arithmetic** (`src/search/ed25519_fe256.cuh`): native `mad.lo.cc.u32` / `madc.hi.cc.u32` carry chains with $2^{256} \equiv 38 \pmod{2^{255}-19}$ folding (64 muls vs 100 in 10-limb `ref10`, compatible with `sm_50..sm_121`).
+- **3-phase zero-spill pipeline** (`src/search/vanity_kernel.cu`): single-TU inlining split into `phase1_sha512` → `phase2_ed25519<W>` → `phase3_inv_check`, eliminating register spills (`0 spill stores / 0 spill loads`).
+- **Montgomery batch inversion**: amortizes modular inversion over 128 keys/thread in coalesced SoA `uint4` buffers, skipping `x` recovery and final `p1p1_to_p3` on the hot path.
+- **GPU-built signed window tables** (`src/search/ed25519_ge256.cuh`): signed recoding (`W ∈ {11..18, 20, 21, 23}`), branchless mixed additions, folded $2^{254}B$ clamping constant, and startup `cudaEvent` auto-tuning per GPU.
+- **Fast SHA-512 & 64-bit prefix filter** (`src/search/sha512_fast.cuh`, `src/search/base58_prefix.cuh`): hoists SHA-512 rounds 0–2 and constant padding across `W[3]` counter increments; filters on canonicalized `y[0..7]` before exact Base58 verification.
+
+### Building from Source
+
+**Zero third-party library dependencies** — only standard C++17, CMake 3.22+, and CUDA Toolkit are required.
+
+**Linux:**
 
 ```bash
-bash ./run precompute16
-bash ./run verify-precompute16
+sudo apt update
+sudo apt install --no-install-recommends build-essential cmake
+
+bash ./run doctor   # optional preflight check
+bash ./run build    # outputs build/release/solana-vanity-cuda
+bash ./run start --prefix SoL --stop-after 1
 ```
 
-The default artifact path is `precomputed/fixed16-v1.bin`. Override it with
-`VANITY_FIXED16_TABLE_PATH`:
+Cross-build without a visible GPU:
 
 ```bash
-VANITY_FIXED16_TABLE_PATH=/path/to/fixed16-v1.bin bash ./run precompute16
+CUDA_ARCHITECTURES=86 bash ./run build
 ```
 
-## References
-https://github.com/WincerChan/SolVanityCL
+**Windows (MSVC Developer PowerShell):**
 
-https://github.com/ChorusOne/solanity
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+.\build\release\solana-vanity-cuda.exe --prefix SoL --stop-after 1
+```
 
-https://github.com/vikulin/ed25519-gpu-vanity
+### Build Parameters
+
+| Variable | Values | Default | Description |
+| --- | --- | --- | --- |
+| `CUDA_ARCHITECTURES` | Arch list, `native`, or `universal` | `native` | e.g. `86` (RTX 3070 Ti), `120` (RTX 5090), or `universal` (`sm_50..sm_121`, requires CUDA 12.9.x). |
+| `VANITY_MAX_REGISTER_COUNT` | `auto`, `64`, `80`, `96`, `112`, `128` | `128` | CUDA register cap (`--maxrregcount=N`, or launch bounds for `auto`). |
+| `VANITY_THREADS_PER_BLOCK` | `128`, `256`, `512` | `512` | CUDA threads per block. |
+| `VANITY_ATTEMPTS_PER_EXECUTION` | Positive integer | `10000` | Candidates processed per thread per launch. |
+| `BUILD_TYPE` / `BUILD_DIR` / `BUILD_JOBS` | CMake settings | `Release` / `./build` / CPU cores | Launcher build controls. |
+
+### Versioning & CI Releases
+
+- Default version is defined in `CMakeLists.txt` (`1.0.0`, overridable via `-DVANITY_VERSION=X.Y.Z`).
+- Universal release workflows pin **CUDA 12.9.1** (`sm_50..sm_121`, retaining Maxwell support; Windows links MSVC runtime statically).
+- Publishing a GitHub Release automatically triggers both Linux and Windows workflows and attaches `solana-vanity-cuda-linux-x86_64` and `solana-vanity-cuda-windows-x86_64.exe` directly to that Release.

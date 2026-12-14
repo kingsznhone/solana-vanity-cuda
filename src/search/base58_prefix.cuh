@@ -13,6 +13,10 @@ typedef struct
 	uint8_t lower[PREFIX_LENGTH_VARIANTS][32];
 	uint8_t upper[PREFIX_LENGTH_VARIANTS][32];
 	uint8_t slow_path_limit[32];
+	uint64_t lower64[PREFIX_LENGTH_VARIANTS];
+	uint64_t span64[PREFIX_LENGTH_VARIANTS];
+	uint64_t slow_path_limit64;
+	uint64_t leading_zero_mask64;
 	char prefix[BASE58_MAX_LENGTH + 1];
 	uint8_t prefix_length;
 	uint8_t leading_ones;
@@ -20,8 +24,22 @@ typedef struct
 	uint8_t upper_unbounded[PREFIX_LENGTH_VARIANTS];
 } prefix_range;
 
-extern __constant__ prefix_range device_prefix_ranges[MAX_PATTERNS];
-extern __constant__ int device_prefix_count;
+#ifdef VANITY_KERNEL_TU
+static __constant__ prefix_range device_prefix_ranges[MAX_PATTERNS];
+static __constant__ int device_prefix_count;
+#endif
+
+static inline uint64_t load_be64_host(const uint8_t bytes[32])
+{
+	return (static_cast<uint64_t>(bytes[0]) << 56) |
+		   (static_cast<uint64_t>(bytes[1]) << 48) |
+		   (static_cast<uint64_t>(bytes[2]) << 40) |
+		   (static_cast<uint64_t>(bytes[3]) << 32) |
+		   (static_cast<uint64_t>(bytes[4]) << 24) |
+		   (static_cast<uint64_t>(bytes[5]) << 16) |
+		   (static_cast<uint64_t>(bytes[6]) << 8) |
+		   static_cast<uint64_t>(bytes[7]);
+}
 
 static int base58_digit(char character)
 {
@@ -105,6 +123,19 @@ static void build_prefix_range(const char *prefix, prefix_range &range)
 		++range.leading_ones;
 	}
 
+	if (range.leading_ones == 0)
+	{
+		range.leading_zero_mask64 = 0ULL;
+	}
+	else if (range.leading_ones >= 8)
+	{
+		range.leading_zero_mask64 = ~0ULL;
+	}
+	else
+	{
+		range.leading_zero_mask64 = ~0ULL << (64 - 8 * range.leading_ones);
+	}
+
 	int byte_count = 32 - range.leading_ones;
 	int suffix_length = range.prefix_length - range.leading_ones;
 	if (byte_count <= 0 || suffix_length == 0)
@@ -124,13 +155,76 @@ static void build_prefix_range(const char *prefix, prefix_range &range)
 														   suffix_length, encoded_length, byte_count, false, range.lower[variant]);
 		range.upper_unbounded[variant] = !build_base58_boundary(prefix + range.leading_ones,
 																suffix_length, encoded_length, byte_count, true, range.upper[variant]);
+		if (range.range_valid[variant])
+		{
+			uint64_t lo64 = load_be64_host(range.lower[variant]);
+			uint64_t hi64 = range.upper_unbounded[variant] ? ~0ULL : load_be64_host(range.upper[variant]);
+			range.lower64[variant] = lo64;
+			range.span64[variant] = (hi64 >= lo64) ? (hi64 - lo64) : 0ULL;
+		}
 	}
 
 	int fallback_length = max_length - PREFIX_LENGTH_VARIANTS + 1;
 	if (fallback_length > 0)
 	{
 		build_base58_boundary("1", 1, fallback_length, byte_count, false, range.slow_path_limit);
+		range.slow_path_limit64 = load_be64_host(range.slow_path_limit);
 	}
+}
+
+#ifdef VANITY_KERNEL_TU
+// Fast 64-bit conservative filter on public_key[0..7] (big-endian uint64_t).
+// Guaranteed zero false negatives: any exact match or Base58 fallback will return true.
+static __device__ __forceinline__ bool fast_might_match_head64(uint64_t head64)
+{
+	int count = device_prefix_count;
+	if (count == 1)
+	{
+		const prefix_range &range = device_prefix_ranges[0];
+		if ((head64 & range.leading_zero_mask64) != 0ULL)
+		{
+			return false;
+		}
+		if (range.leading_ones >= 8 || range.prefix_length == range.leading_ones)
+		{
+			return true;
+		}
+		if (range.range_valid[0] && (head64 - range.lower64[0]) <= range.span64[0])
+		{
+			return true;
+		}
+		if (range.range_valid[1] && (head64 - range.lower64[1]) <= range.span64[1])
+		{
+			return true;
+		}
+		return head64 <= range.slow_path_limit64;
+	}
+
+	for (int pattern = 0; pattern < count; ++pattern)
+	{
+		const prefix_range &range = device_prefix_ranges[pattern];
+		if ((head64 & range.leading_zero_mask64) != 0ULL)
+		{
+			continue;
+		}
+		if (range.leading_ones >= 8 || range.prefix_length == range.leading_ones)
+		{
+			return true;
+		}
+		if (range.range_valid[0] && (head64 - range.lower64[0]) <= range.span64[0])
+		{
+			return true;
+		}
+		if (range.range_valid[1] && (head64 - range.lower64[1]) <= range.span64[1])
+		{
+			return true;
+		}
+		if (head64 <= range.slow_path_limit64)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 static __device__ int compare_u256(const uint8_t *left, const uint8_t *right)
@@ -166,6 +260,11 @@ static __device__ bool has_required_leading_zeros(const uint8_t *public_key,
 		{
 			return false;
 		}
+	}
+	if (range.prefix_length > range.leading_ones && range.leading_ones < 32 &&
+		public_key[range.leading_ones] == 0)
+	{
+		return false;
 	}
 	return true;
 }
@@ -268,5 +367,6 @@ static __device__ bool base58_encode_device(char *output, size_t *output_size,
 	*output_size = index + 1;
 	return true;
 }
+#endif // VANITY_KERNEL_TU
 
 #endif
