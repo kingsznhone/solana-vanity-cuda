@@ -16,7 +16,7 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     endif()
 endif()
 
-project(ed25519_gpu_vanity VERSION 1.0.0 LANGUAGES C CXX CUDA)
+project(ed25519_gpu_vanity VERSION 1.0.0 LANGUAGES CXX CUDA)
 
 set(VANITY_VERSION "${PROJECT_VERSION}" CACHE STRING "Application version")
 if(NOT VANITY_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$")
@@ -25,26 +25,16 @@ endif()
 
 if(WIN32)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    set(OPENSSL_USE_STATIC_LIBS TRUE)
-    set(OPENSSL_MSVC_STATIC_RT TRUE)
 endif()
 
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-
-set(CMAKE_C_STANDARD 17)
-set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_C_EXTENSIONS OFF)
-# The project does not require C++20 features. C++17 keeps the host and CUDA
-# toolchains aligned and improves compatibility with Ubuntu 22.04 baselines.
+# C++17 keeps host and CUDA toolchains aligned across Ubuntu 22.04+ and Windows MSVC.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-# CUDA device code only requires C++17. Keep the CUDA dialect at C++17 so the
-# project remains compatible with the CMake 3.22 toolchain in Ubuntu 22.04
-# CUDA release images.
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_EXTENSIONS OFF)
+
 set(VANITY_ATTEMPTS_PER_EXECUTION 10000 CACHE STRING "Candidates processed by each thread per kernel launch")
 set(VANITY_MAX_REGISTER_COUNT 128 CACHE STRING "CUDA register limit (auto, 64, 80, 96, 112, or 128)")
 set(VANITY_THREADS_PER_BLOCK 512 CACHE STRING "CUDA threads per block (128, 256, or 512)")
@@ -60,30 +50,6 @@ if(NOT VANITY_THREADS_PER_BLOCK IN_LIST VANITY_BLOCK_SIZE_CHOICES)
 endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/release")
-
-add_library(fixed16-host-field STATIC
-    src/sgx-ecc-ed25519/fe.c
-)
-target_include_directories(fixed16-host-field PUBLIC
-    "${CMAKE_SOURCE_DIR}/src"
-    "${CMAKE_SOURCE_DIR}/src/sgx-ecc-ed25519"
-)
-set_property(TARGET fixed16-host-field PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
-
-add_executable(fixed16_table_tool
-    tools/fixed16_table_tool.cpp
-    tools/fixed16_table_main.cpp
-    tools/fixed16_sha256.cpp
-)
-target_include_directories(fixed16_table_tool PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(fixed16_table_tool PRIVATE fixed16-host-field OpenSSL::Crypto)
-set_property(TARGET fixed16_table_tool PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
-
-set(PROJECT_INCLUDE_DIRS
-    "${CMAKE_SOURCE_DIR}/src"
-    "${CMAKE_SOURCE_DIR}/src/cuda-headers"
-    "${CMAKE_SOURCE_DIR}/tools"
-)
 
 add_library(vanity-engine STATIC
     src/search/result_writer.cpp
@@ -102,14 +68,13 @@ if(NOT VANITY_MAX_REGISTER_COUNT STREQUAL "auto")
 else()
     set(VANITY_USE_LAUNCH_BOUNDS 1)
 endif()
-target_include_directories(vanity-engine PUBLIC ${PROJECT_INCLUDE_DIRS})
+target_include_directories(vanity-engine PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(vanity-engine PRIVATE
     VANITY_ATTEMPTS_PER_EXECUTION=${VANITY_ATTEMPTS_PER_EXECUTION}
     VANITY_THREADS_PER_BLOCK=${VANITY_THREADS_PER_BLOCK}
     VANITY_REGISTER_LIMIT="${VANITY_MAX_REGISTER_COUNT}"
     VANITY_USE_LAUNCH_BOUNDS=${VANITY_USE_LAUNCH_BOUNDS}
 )
-target_link_libraries(vanity-engine PUBLIC OpenSSL::Crypto)
 set_property(TARGET vanity-engine PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
 
 add_executable(solana-vanity-cuda src/main.cpp)
@@ -122,8 +87,6 @@ include(CTest)
 if(BUILD_TESTING)
     add_test(NAME solana_vanity_cuda_help
         COMMAND solana-vanity-cuda --help)
-    add_test(NAME fixed16_table_tool_help
-        COMMAND fixed16_table_tool --help)
-    add_test(NAME fixed16_table_memory_generation
-        COMMAND fixed16_table_tool memory-test)
+    add_test(NAME solana_vanity_cuda_version
+        COMMAND solana-vanity-cuda --version)
 endif()

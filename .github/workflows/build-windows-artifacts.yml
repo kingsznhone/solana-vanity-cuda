@@ -33,10 +33,6 @@ jobs:
           cuda: 12.9.1
           method: network
 
-      - name: Install OpenSSL
-        shell: pwsh
-        run: choco install openssl --no-progress -y
-
       - name: Build universal Windows release binary
         shell: pwsh
         run: |

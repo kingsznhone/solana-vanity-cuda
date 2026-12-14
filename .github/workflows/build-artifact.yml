@@ -29,9 +29,7 @@ jobs:
           apt-get install --no-install-recommends -y \
             build-essential \
             cmake \
-            git \
-            pkg-config \
-            libssl-dev
+            git
 
       - name: Build universal Linux release binary
         env:

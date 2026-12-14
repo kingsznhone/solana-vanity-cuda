@@ -7,8 +7,4 @@
 src/release
 /build/
 /build-*/
-/calibration-results/
-/calibration-smoke/
-/fixed16-results/
 /result/
-/precomputed/
