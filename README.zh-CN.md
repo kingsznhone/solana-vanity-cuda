@@ -2,48 +2,48 @@
 
 [English](README.md) | **中文**
 
-基于 CUDA 加速的 Solana 靓号地址搜索器，采用高度激进优化的 Ed25519 GPU 搜索流水线。本项目用于暴力生成 Solana 公钥，直到其 Base58 表示匹配一个或多个固定前缀。
+基于 CUDA 加速的 Solana 靓号地址搜索器，采用高度激进优化的 Ed25519 GPU 搜索流水线。本项目用于暴力生成标准 Solana Ed25519 密钥对（`32字节 seed -> SHA-512 -> clamp 标量 -> 公钥`），直到其 Base58 地址匹配一个或多个固定前缀。输出的 64 字节 `[seed || pubkey]` 私钥 **100% 兼容 Phantom、Solflare、`solana-keygen` 等标准钱包**。
 
-实现针对搜索路径进行了深度优化：使用 skip-zero 技术、固定位置的 16 位预计算表、GPU 端前缀范围匹配，以及寄存器使用量、线程块大小和每次 kernel 启动工作量等底层 CUDA 调优控制。项目不会逐字符比较字符串，而是将目标前缀转换成前导数值范围，让 GPU 在搜索过程中执行紧凑的范围判断。
+v1.0.0 搜索引擎面向极致 GPU 吞吐进行了全面重构：
+- **8×32-bit PTX 硬件进位链域运算**（`mad.lo.cc.u32` / `madc.hi.cc.u32` + $2^{256} \equiv 38 \pmod{2^{255}-19}$ 约简），取代 10-limb CPU `ref10` 实现。
+- **3 阶段零溢出 CUDA 流水线**（SHA-512 → Ed25519 有符号窗口标量乘 → Montgomery 批量求逆与 64-bit 前缀过滤），单翻译单元内联编译，热路径寄存器零溢出。
+- **Montgomery 批量求逆**（默认每批 128 个候选共享 1 次模逆），同时热路径跳过 `x` 坐标恢复与最后一步 `p1p1_to_p3`（省 4 次域乘），仅在极少数命中候选上做完整验签编码。
+- **GPU 端直建有符号宽窗口预计算表**（支持 `W ∈ {11..18, 20, 21, 23}`），采用无分支混合点加、把 clamping 常量 $2^{254}B$ 直接烘焙进顶窗口表，并内置**启动自动选窗（约 0.7 秒）**，换任意显卡都能自动测出当前卡最快窗口。
+- **SHA-512 前缀状态复用**（循环外预计算前 3 轮与常量填充）+ **64-bit 前导范围粗筛**（零漏报），大幅削减无效比较开销。
 
 这种优化策略具有明确的专用性。**不支持后缀搜索。** 当前只支持固定的 Base58 前缀搜索。
 
-> ⚠️ **安全提示：** 本项目的搜索算法没有使用标准的 Ed25519 密钥生成规范。
-> 生成的密钥对属于实验性结果，使用前请自行进行独立验证。**请自行承担使用风险。**
+> ⚠️ **安全提示：** 搜索算法基于启动时随机盐做种子递增，并采用非恒定时间的靓号搜索优化，而非为每个候选单独调用 CSPRNG。生成的密钥对为标准 RFC 8032 Ed25519 Solana 密钥对，但仍属于实验性结果，使用前请自行独立验证。**请自行承担使用风险。**
 
 ## 已测试性能
 
-本搜索器已经在 NVIDIA RTX 3070 Ti 和 RTX 5090 上测试：
+在 **NVIDIA GeForce RTX 3070 Ti Laptop GPU（`sm_86`）**、默认 `r128*b512` 构建下同机实测对比：
 
-- RTX 3070 Ti：约 **30 MH/s**
-- RTX 5090：约 **220 MH/s**
+- **v1.0.0**：持续吞吐约 **130 MH/s**（单轮 **~133 MH/s**，自动选窗峰值 **~141 MH/s**，`W=21`、`Batch=128`，GPU 端建表仅需 **60–95 ms**）
+- **v0.1.0 基线**（同显卡）：约 **21.6 MH/s**（CPU 建表 + 上传约 852 ms）
+- **综合提升**：吞吐 **~6.0x**，启动建表快 **~9x**
 
-在这些测试中，吞吐量达到其他 GPU 靓号搜索器的 **200% 以上**。实际性能会受到 CUDA Toolkit、驱动版本、显卡频率、温度限制、编译参数以及可见 GPU 数量等因素影响。
+*(v0.1.0 在 RTX 5090 上此前实测约 220 MH/s；v1.0.0 启动时会自动对比驻留 L2 与宽窗口候选档位，为每张显卡自动锁定最快窗口。)* 实际性能仍会受显卡型号、CUDA Toolkit、驱动、频率与功耗墙、编译参数及可见 GPU 数量影响。
 
-进一步的多平台调优测试表明，`r128*b512` 组合在多个 GPU 平台上取得了最好的综合性能：
-
-- `r128`：`VANITY_MAX_REGISTER_COUNT=128`
-- `b512`：`VANITY_THREADS_PER_BLOCK=512`
-
-这也是项目默认的编译配置，适合作为基准测试起点。不过，不同显卡仍可能通过本地调参获得额外收益。
+默认编译配置 `r128*b512`（`VANITY_MAX_REGISTER_COUNT=128`、`VANITY_THREADS_PER_BLOCK=512`）在 3 个核心内核上均可实现零寄存器溢出，适用于 Maxwell 到 Blackwell 全系显卡。
 
 ## 环境要求
 
-- 安装 NVIDIA 驱动的 Linux 系统
+- 安装 NVIDIA 驱动的 Linux 或 Windows 系统
 - 支持 CUDA 的 NVIDIA GPU
 - CUDA Toolkit，包括 `nvcc`
 - CMake 3.22 或更高版本
 - 支持 C17/C++17 的主机编译器
-- `pkg-config`
-- OpenSSL 开发文件（Debian/Ubuntu 上通常为 `libssl-dev`）
+- `pkg-config`（Linux）
+- OpenSSL 开发文件（Debian/Ubuntu 上通常为 `libssl-dev`，用于 `fixed16_table_tool`）
 - `nvidia-smi` 位于 `PATH` 中
 
 在 CMake 3.24 及更高版本中，启动脚本会自动使用本机 CUDA 架构。对于更早版本，脚本会通过 `nvidia-smi` 查询第一块可见 GPU。也可以通过 `CUDA_ARCHITECTURES` 手动覆盖该行为。
 
 ## 直接使用 Release 二进制
 
-可以从 [0.1.0 Release 页面](https://github.com/kingsznhone/solana-vanity-cuda/releases/tag/0.1.0)
-下载 Linux 和 Windows 的预编译二进制。下载对应平台的文件后即可直接运行。
+可以从 [Releases 页面](https://github.com/kingsznhone/solana-vanity-cuda/releases)
+下载 Linux 和 Windows 的预编译 universal 二进制。下载对应平台的文件后即可直接运行。
 Linux 文件下载后需要先添加可执行权限：
 
 ```bash
@@ -96,7 +96,7 @@ CUDA_ARCHITECTURES=86 bash ./run build
 Linux 和 Windows 的发布工作流统一固定使用 CUDA Toolkit 12.9.1，每个平台只
 编译一个 universal 二进制。`CUDA_ARCHITECTURES=universal` 会展开为从
 `sm_50` 到 `sm_121` 的 CUDA 12.9 标准架构列表。之所以固定使用 CUDA 12.9.x，
-是为了保留 Maxwell 支持；CUDA 13.x 不适用于这个 universal 配置。
+是为了保留 Maxwell 支持；CUDA 13.x 不再提供 `sm_50` 目标。
 
 主程序生成于：
 
@@ -106,7 +106,7 @@ build/release/solana-vanity-cuda
 
 ### 版本控制
 
-程序版本定义在 `CMakeLists.txt` 中，默认版本为 `0.1.0`。查看已编译程序
+程序版本定义在 `CMakeLists.txt` 中，默认版本为 `1.0.0`。查看已编译程序
 的版本：
 
 ```bash
@@ -118,11 +118,11 @@ build/release/solana-vanity-cuda --version
 ```bash
 cmake -S . -B build-version \
 	-DCMAKE_BUILD_TYPE=Release \
-	-DVANITY_VERSION=0.2.0
+	-DVANITY_VERSION=1.0.0
 ```
 
-发布版本遵循语义化版本规范。Git tag（例如 `v0.2.0`）应当与程序版本
-`0.2.0` 保持一致。GitHub Actions 仍然由手动触发，Release 发布单独进行。
+发布版本遵循语义化版本规范。Git tag（例如 `v1.0.0`）应当与程序版本
+`1.0.0` 保持一致。GitHub Actions 仍然由手动触发，Release 发布单独进行。
 
 Windows 发布版本会使用静态 OpenSSL 和 MSVC runtime，并在支持的情况下静态
 链接 CUDA runtime。运行时仍然需要安装 NVIDIA 驱动，因为 `nvcuda.dll` 由显卡
@@ -132,7 +132,7 @@ Windows 发布版本会使用静态 OpenSSL 和 MSVC runtime，并在支持的�
 
 ```bash
 CUDACXX=/usr/local/cuda/bin/nvcc \
-CUDA_ARCHITECTURES=89 \
+CUDA_ARCHITECTURES=86 \
 BUILD_DIR=build \
 BUILD_JOBS=16 \
 bash ./run build
@@ -144,9 +144,9 @@ bash ./run build
 
 | 变量 | 可选值 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `CUDA_ARCHITECTURES` | CUDA 架构、`native` 或 `universal` | `native` | 目标 GPU 架构，例如 RTX 3070 Ti 使用 `89`、RTX 5090 使用 `120`；`universal` 会将所有固定 Toolkit 支持的标准架构编译进一个二进制。 |
-| `VANITY_MAX_REGISTER_COUNT` | `auto` 或 `128` | `128` | CUDA 寄存器上限。`auto` 启用 launch bounds，`128` 使用 `--maxrregcount=128`。 |
-| `VANITY_THREADS_PER_BLOCK` | `256` 或 `512` | `512` | 每个线程块的 CUDA 线程数。 |
+| `CUDA_ARCHITECTURES` | CUDA 架构、`native` 或 `universal` | `native` | 目标 GPU 架构，例如 RTX 3070 Ti 使用 `86`、RTX 5090 使用 `120`；`universal` 会将所有固定 Toolkit 支持的标准架构编译进一个二进制。 |
+| `VANITY_MAX_REGISTER_COUNT` | `auto`、`64`、`80`、`96`、`112` 或 `128` | `128` | CUDA 寄存器上限。`auto` 启用 launch bounds；数值模式使用 `--maxrregcount=N`。 |
+| `VANITY_THREADS_PER_BLOCK` | `128`、`256` 或 `512` | `512` | 每个线程块的 CUDA 线程数。 |
 | `VANITY_ATTEMPTS_PER_EXECUTION` | 正整数 | `10000` | 每个线程在一次 kernel 启动中处理的候选密钥数量。 |
 | `BUILD_TYPE` | CMake 构建类型 | `Release` | 启动脚本使用的构建配置。 |
 | `BUILD_DIR` | 目录路径 | `./build` | CMake 构建目录。 |
@@ -157,14 +157,6 @@ bash ./run build
 ```bash
 VANITY_MAX_REGISTER_COUNT=128 \
 VANITY_THREADS_PER_BLOCK=512 \
-bash ./run build
-```
-
-也可以与较低寄存器配置进行对比：
-
-```bash
-VANITY_MAX_REGISTER_COUNT=auto \
-VANITY_THREADS_PER_BLOCK=256 \
 bash ./run build
 ```
 
@@ -182,26 +174,40 @@ bash ./run start
 bash ./run start --prefix SoL --prefix CUDA
 ```
 
-可用的命令行参数：
+### 命令行参数
 
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `--prefix PREFIX` | `src/config.h` | 搜索固定的 Base58 前缀。可以重复指定，最多支持 16 个前缀。 |
-| `--stop-after COUNT` | `1` | 找到指定数量的匹配密钥后停止。 |
-| `--max-iterations COUNT` | `100000` | 达到指定搜索迭代次数后停止。 |
-| `--version`、`-V` | 不适用 | 输出程序版本。 |
-| `--help`、`-h` | 不适用 | 输出命令行帮助。 |
+| 参数 | 取值 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--prefix PREFIX` | 有效 Base58 字符串（1–44 字符） | `src/config.h`（`"AAAA"`） | 搜索固定的 Base58 前缀。可以重复指定，最多支持 16 个前缀。 |
+| `--stop-after COUNT` | 正整数 | `1` | 找到指定数量的匹配密钥后停止。 |
+| `--max-iterations COUNT` | 正整数 | `100000` | 达到指定搜索迭代次数后停止。 |
+| `--window-bits W` | `11`–`18`、`20`、`21`、`23` | 自动选窗 | 显式指定有符号预计算表的窗口位数，跳过启动自动测速（优先级高于 `VANITY_WINDOW_BITS`）。 |
+| `--no-auto-tune` | 开关 | 关闭（默认开启自动选窗） | 跳过启动时约 0.7 秒的 GPU 实测选窗，改为按显存/L2 启发式直接建表启动。 |
+| `--version`、`-V` | 开关 | 不适用 | 输出程序版本并退出。 |
+| `--help`、`-h` | 开关 | 不适用 | 输出命令行帮助并退出。 |
+
+### 运行期环境变量
+
+| 环境变量 | 取值 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `VANITY_WINDOW_BITS` | `11`–`18`、`20`、`21`、`23` | 未设置（自动选窗） | 等价于 `--window-bits`（优先级低于命令行参数）。 |
+| `VANITY_BATCH_SIZE` | `1`–`256` | `128` | Montgomery 批量求逆每批候选数；显存紧张时会自动减半以不超过剩余显存的 25%。 |
+| `VANITY_RESULT_DIR` | 目录路径 | `./result` | 命中密钥 CSV 文件的输出目录。 |
+| `CUDA_VISIBLE_DEVICES` | GPU 编号列表（如 `0`、`0,1`） | 全部可见 GPU（最多 8 张） | CUDA 标准多卡选择环境变量。 |
 
 每个前缀必须非空，只能包含有效的 Base58 字符，长度不能超过 44 个字符。如果至少指定一个 `--prefix`，本次运行会使用命令行前缀替代 `src/config.h` 中的默认前缀列表。
 
 示例：
 
 ```bash
-# 找到一个匹配密钥后退出。
+# 启动自动选出当前卡最快窗口，找到一个匹配密钥后退出。
 bash ./run start --prefix SoL --stop-after 1
 
 # 搜索两个前缀，最多执行 500 次迭代。
 bash ./run start --prefix GPU --prefix CUDA --max-iterations 500
+
+# 已知最优窗口，跳过启动测速直接开跑。
+bash ./run start --prefix SoL --window-bits 21 --stop-after 1
 ```
 
 按下 `Ctrl+C` 可以安全停止搜索并释放 GPU 资源。
@@ -228,19 +234,13 @@ time,pubkey,privkey
 
 `pubkey` 和 `privkey` 字段均使用 Base58 编码。私钥高度敏感：程序会以严格权限创建结果文件，但仍需自行保护结果目录，并安全备份密钥。
 
-## Fixed16 表工具
+## 旧版 Fixed16 表工具
 
-可以单独生成并验证固定位置的 16 位预计算表：
+独立的 `fixed16_table_tool` 工具仍保留用于生成和验证旧版固定位置 16 位表文件（v1.0.0 GPU 搜索器已改为在 GPU 端直接构建有符号窗口表，运行时不再需要该文件）：
 
 ```bash
 bash ./run precompute16
 bash ./run verify-precompute16
-```
-
-默认生成路径为 `precomputed/fixed16-v1.bin`。可以通过 `VANITY_FIXED16_TABLE_PATH` 覆盖：
-
-```bash
-VANITY_FIXED16_TABLE_PATH=/path/to/fixed16-v1.bin bash ./run precompute16
 ```
 
 ## 参考项目
@@ -249,4 +249,3 @@ https://github.com/WincerChan/SolVanityCL
 https://github.com/ChorusOne/solanity
 
 https://github.com/vikulin/ed25519-gpu-vanity
-<!-- 在这里补充相关项目、论文、基准测试和上游引用。 -->

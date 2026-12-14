@@ -16,7 +16,7 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     endif()
 endif()
 
-project(ed25519_gpu_vanity VERSION 0.1.0 LANGUAGES C CXX CUDA)
+project(ed25519_gpu_vanity VERSION 1.0.0 LANGUAGES C CXX CUDA)
 
 set(VANITY_VERSION "${PROJECT_VERSION}" CACHE STRING "Application version")
 if(NOT VANITY_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$")
