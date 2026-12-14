@@ -46,15 +46,15 @@ set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_EXTENSIONS OFF)
 set(VANITY_ATTEMPTS_PER_EXECUTION 10000 CACHE STRING "Candidates processed by each thread per kernel launch")
-set(VANITY_MAX_REGISTER_COUNT 128 CACHE STRING "CUDA register limit (auto or 128)")
-set(VANITY_THREADS_PER_BLOCK 512 CACHE STRING "CUDA threads per block (256 or 512)")
+set(VANITY_MAX_REGISTER_COUNT 128 CACHE STRING "CUDA register limit (auto, 64, 80, 96, 112, or 128)")
+set(VANITY_THREADS_PER_BLOCK 512 CACHE STRING "CUDA threads per block (128, 256, or 512)")
 
-set(VANITY_REGISTER_CHOICES auto 128)
+set(VANITY_REGISTER_CHOICES auto 64 80 96 112 128)
 if(NOT VANITY_MAX_REGISTER_COUNT IN_LIST VANITY_REGISTER_CHOICES)
     message(FATAL_ERROR "VANITY_MAX_REGISTER_COUNT must be one of: ${VANITY_REGISTER_CHOICES}")
 endif()
 
-set(VANITY_BLOCK_SIZE_CHOICES 256 512)
+set(VANITY_BLOCK_SIZE_CHOICES 128 256 512)
 if(NOT VANITY_THREADS_PER_BLOCK IN_LIST VANITY_BLOCK_SIZE_CHOICES)
     message(FATAL_ERROR "VANITY_THREADS_PER_BLOCK must be one of: ${VANITY_BLOCK_SIZE_CHOICES}")
 endif()
@@ -86,23 +86,13 @@ set(PROJECT_INCLUDE_DIRS
 )
 
 add_library(vanity-engine STATIC
-    src/ed25519-cuda/scalar/sc.cu
-    src/ed25519-cuda/field/fe.cu
-    src/ed25519-cuda/group/ge.cu
-    src/ed25519-cuda/hash/sha512.cu
-    src/search/fixed16_table_loader.cu
     src/search/result_writer.cpp
     src/search/vanity_kernel.cu
     src/search/vanity_search.cu
-    tools/fixed16_table_tool.cpp
-    tools/fixed16_sha256.cpp
-)
-set_target_properties(vanity-engine PROPERTIES
-    CUDA_SEPARABLE_COMPILATION ON
-    CUDA_RESOLVE_DEVICE_SYMBOLS ON
 )
 target_compile_options(vanity-engine PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:--ptxas-options=-v>
+    $<$<COMPILE_LANGUAGE:CUDA>:--threads=0>
 )
 if(NOT VANITY_MAX_REGISTER_COUNT STREQUAL "auto")
     target_compile_options(vanity-engine PRIVATE
@@ -120,7 +110,6 @@ target_compile_definitions(vanity-engine PRIVATE
     VANITY_USE_LAUNCH_BOUNDS=${VANITY_USE_LAUNCH_BOUNDS}
 )
 target_link_libraries(vanity-engine PUBLIC OpenSSL::Crypto)
-target_link_libraries(vanity-engine PRIVATE fixed16-host-field)
 set_property(TARGET vanity-engine PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
 
 add_executable(solana-vanity-cuda src/main.cpp)

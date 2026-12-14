@@ -57,8 +57,10 @@ static void print_usage(const char *program)
 {
 	std::printf("Usage: %s [--prefix PREFIX]... [--stop-after COUNT] [--max-iterations COUNT]\n",
 				program);
+	std::printf("          [--window-bits W] [--no-auto-tune]\n");
 	std::printf("       %s --version\n", program);
 	std::printf("Without --prefix, the prefixes from config.h are used.\n");
+	std::printf("By default, startup runs a quick (<1s) GPU benchmark to pick the fastest window width.\n");
 	std::fflush(stdout);
 }
 
@@ -73,6 +75,8 @@ static bool parse_options(int argc, char **argv, vanity_options &options)
 	options.stop_after_keys_found = STOP_AFTER_KEYS_FOUND;
 	options.max_iterations = MAX_ITERATIONS;
 	options.prefix_count = 0;
+	options.auto_tune = true;
+	options.window_bits_override = 0;
 
 	bool custom_prefixes = false;
 	for (int index = 1; index < argc; ++index)
@@ -106,6 +110,27 @@ static bool parse_options(int argc, char **argv, vanity_options &options)
 				return false;
 			}
 			options.prefixes[options.prefix_count++] = argv[++index];
+			continue;
+		}
+		if (std::strcmp(argument, "--no-auto-tune") == 0)
+		{
+			options.auto_tune = false;
+			continue;
+		}
+		if (std::strcmp(argument, "--window-bits") == 0)
+		{
+			if (index + 1 >= argc)
+			{
+				std::fprintf(stderr, "--window-bits requires a value\n");
+				return false;
+			}
+			int parsed_w = 0;
+			if (!parse_positive_int(argv[++index], "--window-bits", parsed_w))
+			{
+				return false;
+			}
+			options.window_bits_override = parsed_w;
+			options.auto_tune = false;
 			continue;
 		}
 		if (std::strcmp(argument, "--stop-after") == 0 ||
