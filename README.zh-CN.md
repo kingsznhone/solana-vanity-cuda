@@ -150,9 +150,3 @@ cmake --build build --parallel
 - 默认版本定义在 `CMakeLists.txt`（`1.0.0`，编译时可用 `-DVANITY_VERSION=X.Y.Z` 覆盖）。
 - 双端 Release 工作流固定使用 **CUDA 12.9.1** 编译 `universal`（`sm_50..sm_121`，保留 Maxwell 支持；Windows 静态链接 MSVC runtime）。
 - 在 GitHub 手动发布 Release 时，会自动触发 Linux 与 Windows 工作流，并将 `solana-vanity-cuda-linux-x86_64` 与 `solana-vanity-cuda-windows-x86_64.exe` 直接附加到该 Release 中。
-
-## 参考项目
-
-- https://github.com/WincerChan/SolVanityCL
-- https://github.com/ChorusOne/solanity
-- https://github.com/vikulin/ed25519-gpu-vanity

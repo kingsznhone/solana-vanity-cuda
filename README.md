@@ -162,9 +162,3 @@ cmake --build build --parallel
 - Default version is defined in `CMakeLists.txt` (`1.0.0`, overridable via `-DVANITY_VERSION=X.Y.Z`).
 - Universal release workflows pin **CUDA 12.9.1** (`sm_50..sm_121`, retaining Maxwell support; Windows links MSVC runtime statically).
 - Publishing a GitHub Release automatically triggers both Linux and Windows workflows and attaches `solana-vanity-cuda-linux-x86_64` and `solana-vanity-cuda-windows-x86_64.exe` directly to that Release.
-
-## References
-
-- https://github.com/WincerChan/SolVanityCL
-- https://github.com/ChorusOne/solanity
-- https://github.com/vikulin/ed25519-gpu-vanity
