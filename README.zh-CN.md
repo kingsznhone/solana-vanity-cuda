@@ -122,7 +122,8 @@ cmake -S . -B build-version \
 ```
 
 发布版本遵循语义化版本规范。Git tag（例如 `v1.0.0`）应当与程序版本
-`1.0.0` 保持一致。GitHub Actions 仍然由手动触发，Release 发布单独进行。
+`1.0.0` 保持一致。在 GitHub 手动发布 Release 时，会自动触发 Linux 与 Windows
+构建工作流，并将编译好的双端 universal 二进制自动附加到该 Release 中。
 
 Windows 发布版本会使用静态 OpenSSL 和 MSVC runtime，并在支持的情况下静态
 链接 CUDA runtime。运行时仍然需要安装 NVIDIA 驱动，因为 `nvcuda.dll` 由显卡

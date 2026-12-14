@@ -142,8 +142,9 @@ cmake -S . -B build-version \
 ```
 
 Use Semantic Versioning for releases. Keep a release tag such as `v1.0.0`
-consistent with the executable version `1.0.0`. The GitHub Actions workflows
-remain manually triggered; release publishing is performed separately.
+consistent with the executable version `1.0.0`. Publishing a GitHub Release
+automatically triggers the Linux and Windows build workflows and attaches both
+universal binaries to that Release.
 
 Windows release builds use static OpenSSL and MSVC runtime libraries, and CUDA
 runtime libraries are linked statically where supported. The NVIDIA driver is
